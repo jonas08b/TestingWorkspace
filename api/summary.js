@@ -74,28 +74,35 @@ async function fetchRecentArticles() {
   const seenTitles = new Set();
   const articles = [];
 
-  for (const feedInfo of FEEDS) {
-    try {
-      const feed = await parser.parseURL(feedInfo.url);
-      for (const item of feed.items) {
-        const pubDate = item.pubDate ? new Date(item.pubDate) : new Date();
-        if (pubDate < sevenDaysAgo) continue;
+  // Haal alle feeds parallel op i.p.v. sequentieel, scheelt latency.
+  const results = await Promise.allSettled(
+    FEEDS.map(feedInfo => parser.parseURL(feedInfo.url).then(feed => ({ feedInfo, feed })))
+  );
 
-        const cleanTitle = (item.title || '').trim();
-        if (!cleanTitle || seenTitles.has(cleanTitle.toLowerCase())) continue;
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      const feedInfo = FEEDS[results.indexOf(result)];
+      console.warn(`Kon feed niet ophalen (${feedInfo?.name ?? 'onbekend'}):`, result.reason?.message);
+      continue;
+    }
 
-        seenTitles.add(cleanTitle.toLowerCase());
-        articles.push({
-          id: articles.length + 1,
-          source: feedInfo.name,
-          title: cleanTitle,
-          snippet: (item.contentSnippet || '').slice(0, 200).replace(/\n/g, ' '),
-          date: pubDate.toISOString().split('T')[0],
-          link: item.link
-        });
-      }
-    } catch (err) {
-      console.warn(`Kon feed niet ophalen (${feedInfo.name}):`, err.message);
+    const { feedInfo, feed } = result.value;
+    for (const item of feed.items) {
+      const pubDate = item.pubDate ? new Date(item.pubDate) : new Date();
+      if (pubDate < sevenDaysAgo) continue;
+
+      const cleanTitle = (item.title || '').trim();
+      if (!cleanTitle || seenTitles.has(cleanTitle.toLowerCase())) continue;
+
+      seenTitles.add(cleanTitle.toLowerCase());
+      articles.push({
+        id: articles.length + 1,
+        source: feedInfo.name,
+        title: cleanTitle,
+        snippet: (item.contentSnippet || '').slice(0, 200).replace(/\n/g, ' '),
+        date: pubDate.toISOString().split('T')[0],
+        link: item.link
+      });
     }
   }
 
@@ -126,7 +133,12 @@ ${compactList}
 
   const response = await generateContentWithFallback(ai, prompt);
 
-  return JSON.parse(response.text);
+  try {
+    return JSON.parse(response.text);
+  } catch (err) {
+    console.error('Kon modelrespons niet als JSON parsen (selectTop5Topics):', response.text);
+    throw new Error('Ongeldige JSON-respons van het model bij het selecteren van topics.');
+  }
 }
 
 // Stap 3: Schrijf de Bloomberg Terminal-stijl samenvatting voor de gekozen 5 thema's
@@ -174,7 +186,12 @@ ${selectedContext}
 
   const response = await generateContentWithFallback(ai, prompt);
 
-  return JSON.parse(response.text);
+  try {
+    return JSON.parse(response.text);
+  } catch (err) {
+    console.error('Kon modelrespons niet als JSON parsen (generateSummary):', response.text);
+    throw new Error('Ongeldige JSON-respons van het model bij het genereren van de samenvatting.');
+  }
 }
 
 // Kleine helper om tekst veilig in HTML-attributen/inhoud te zetten.
@@ -208,11 +225,11 @@ function renderHtml(items, articlesById) {
 
   const sections = items.map(item => `
     <div class="item">
-      <h2>${item.number}. ${item.title}</h2>
+      <h2>${item.number}. ${escapeHtml(item.title)}</h2>
       <ul>
         ${item.bullets.map(b => `
           <li>
-            ${b.text}
+            ${escapeHtml(b.text)}
             ${(b.sources || []).map(renderBadge).join(' ')}
           </li>
         `).join('')}
