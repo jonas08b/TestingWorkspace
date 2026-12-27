@@ -3,6 +3,61 @@ import { GoogleGenAI } from '@google/genai';
 
 const parser = new Parser();
 
+// Volgorde van modellen om te proberen: eerst de snelste/goedkoopste, daarna
+// steeds iets zwaardere modellen als fallback bij overbelasting (503).
+const MODEL_FALLBACK_CHAIN = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash'
+];
+
+// Helper: probeert een Gemini-aanroep, met retries (exponentiële backoff) per
+// model, en valt daarna terug op het volgende model in de keten. Gooit pas
+// een fout als ALLE modellen en pogingen zijn uitgeput.
+async function generateContentWithFallback(ai, prompt, {
+  models = MODEL_FALLBACK_CHAIN,
+  maxRetriesPerModel = 2,
+  baseDelayMs = 1500
+} = {}) {
+  let lastError;
+
+  for (const model of models) {
+    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: { responseMimeType: 'application/json' }
+        });
+        if (attempt > 0 || model !== models[0]) {
+          console.log(`Gelukt met model "${model}" na fallback/retry.`);
+        }
+        return response;
+      } catch (err) {
+        lastError = err;
+        const status = err?.status ?? err?.code;
+        const message = String(err?.message || '');
+        const isOverloaded = status === 503 || /UNAVAILABLE/i.test(message) || /high demand/i.test(message);
+
+        if (!isOverloaded) {
+          // Andere soort fout (bv. 400 verkeerde prompt): meteen stoppen, niet blijven proberen.
+          throw err;
+        }
+
+        if (attempt < maxRetriesPerModel) {
+          const delay = baseDelayMs * 2 ** attempt;
+          console.warn(`Model "${model}" overbelast (poging ${attempt + 1}/${maxRetriesPerModel + 1}), ${delay}ms wachten...`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        } else {
+          console.warn(`Model "${model}" blijft overbelast, probeer volgend fallback-model...`);
+        }
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 // Pas deze lijst aan met jouw favoriete (gratis) RSS-feeds
 const FEEDS = [
   { name: 'Reuters Business', url: 'https://feeds.reuters.com/reuters/businessNews' },
@@ -69,11 +124,7 @@ Artikelen:
 ${compactList}
 `;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.5-flash-lite',
-    contents: prompt,
-    config: { responseMimeType: 'application/json' }
-  });
+  const response = await generateContentWithFallback(ai, prompt);
 
   return JSON.parse(response.text);
 }
@@ -116,11 +167,7 @@ Bronnen:
 ${selectedContext}
 `;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.5-flash-lite',
-    contents: prompt,
-    config: { responseMimeType: 'application/json' }
-  });
+  const response = await generateContentWithFallback(ai, prompt);
 
   return JSON.parse(response.text);
 }
