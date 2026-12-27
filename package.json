@@ -1,15 +1,10 @@
 {
-  "name": "weekly-summary",
+  "name": "weekly-summary-vercel",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Haalt RSS-nieuws op, laat Gemini de belangrijkste thema's selecteren en samenvatten, en schrijft een Bloomberg Terminal-stijl HTML-pagina.",
-  "main": "index.js",
-  "scripts": {
-    "start": "node index.js"
-  },
+  "description": "Vercel API-route die RSS-nieuws ophaalt, Gemini de belangrijkste thema's laat samenvatten en een Bloomberg Terminal-stijl HTML-pagina teruggeeft.",
   "dependencies": {
-    "dotenv": "^16.4.5",
     "rss-parser": "^3.13.0",
     "@google/genai": "^0.3.1"
   }
