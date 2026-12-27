@@ -137,7 +137,7 @@ async function generateSummary(ai, topics, allArticles) {
       .filter(Boolean);
 
     const details = matched
-      .map(m => `- (${m.source}, ${m.date}) ${m.title}: ${m.snippet}`)
+      .map(m => `- [${m.id}] (${m.source}, ${m.date}) ${m.title}: ${m.snippet}`)
       .join('\n');
 
     return `### ${index + 1}. ${t.topic}\n${details}`;
@@ -150,7 +150,9 @@ Maak op basis van de geselecteerde verhalen hieronder een strak overzicht.
 Regels per thema:
 - Gebruik exact 3 korte, feitelijke bulletpoints.
 - Noem concrete cijfers, data of namen die in de bronnen staan (geen verzinsels).
-- Eindig elke bullet met de bron(nen) in een aparte array.
+- Eindig elke bullet met de bron(nen) in een aparte array. Gebruik voor elke bron het
+  exacte nummer tussen [ ] van het artikel waar de bullet op gebaseerd is, zodat elke
+  bron terug te linken is naar het juiste artikel.
 
 Geef UITSLUITEND geldig JSON terug in dit formaat:
 [
@@ -158,7 +160,10 @@ Geef UITSLUITEND geldig JSON terug in dit formaat:
     "number": 1,
     "title": "Hormuz: War, No Deal",
     "bullets": [
-      { "text": "Korte feitelijke zin met cijfers.", "sources": ["Reuters Business"] }
+      {
+        "text": "Korte feitelijke zin met cijfers.",
+        "sources": [ { "name": "Reuters Business", "articleId": 4 } ]
+      }
     ]
   }
 ]
@@ -172,8 +177,35 @@ ${selectedContext}
   return JSON.parse(response.text);
 }
 
+// Kleine helper om tekst veilig in HTML-attributen/inhoud te zetten.
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 // Stap 4: Render als Bloomberg Terminal HTML
-function renderHtml(items) {
+// articlesById: Map van artikel-id -> artikel (met o.a. .link), zodat elke
+// bron-badge naar het juiste originele artikel kan linken.
+function renderHtml(items, articlesById) {
+  const renderBadge = (source) => {
+    // source kan een object zijn ({ name, articleId }) of, als fallback,
+    // gewoon een string (bv. als het model toch een oud formaat teruggeeft).
+    const name = typeof source === 'string' ? source : source?.name;
+    const articleId = typeof source === 'object' ? source?.articleId : undefined;
+    const article = articleId != null ? articlesById.get(articleId) : undefined;
+
+    if (!name) return '';
+
+    if (article?.link) {
+      return `<a class="badge" href="${escapeHtml(article.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>`;
+    }
+    // Geen (geldige) link gevonden: toon de badge nog steeds, maar niet klikbaar.
+    return `<span class="badge">${escapeHtml(name)}</span>`;
+  };
+
   const sections = items.map(item => `
     <div class="item">
       <h2>${item.number}. ${item.title}</h2>
@@ -181,7 +213,7 @@ function renderHtml(items) {
         ${item.bullets.map(b => `
           <li>
             ${b.text}
-            ${(b.sources || []).map(s => `<span class="badge">${s}</span>`).join(' ')}
+            ${(b.sources || []).map(renderBadge).join(' ')}
           </li>
         `).join('')}
       </ul>
@@ -236,6 +268,15 @@ function renderHtml(items) {
       border-radius: 2px;
       margin-left: 6px;
       vertical-align: middle;
+      text-decoration: none;
+    }
+    a.badge {
+      cursor: pointer;
+    }
+    a.badge:hover {
+      background: #3a3a3a;
+      color: #fff;
+      text-decoration: underline;
     }
   </style>
 </head>
@@ -265,7 +306,8 @@ export default async function handler(req, res) {
 
     const top5 = await selectTop5Topics(ai, articles);
     const summary = await generateSummary(ai, top5, articles);
-    const html = renderHtml(summary);
+    const articlesById = new Map(articles.map(a => [a.id, a]));
+    const html = renderHtml(summary, articlesById);
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.status(200).send(html);
