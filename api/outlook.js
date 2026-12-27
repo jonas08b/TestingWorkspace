@@ -84,35 +84,42 @@ async function fetchItemsFromFeeds(feeds, { daysBack = 5, maxPerFeed = 30, idOff
   const seenTitles = new Set();
   const items = [];
 
-  for (const feedInfo of feeds) {
-    try {
-      const feed = await parser.parseURL(feedInfo.url);
-      let count = 0;
+  // Haal alle feeds parallel op i.p.v. sequentieel, scheelt latency.
+  const results = await Promise.allSettled(
+    feeds.map(feedInfo => parser.parseURL(feedInfo.url).then(feed => ({ feedInfo, feed })))
+  );
 
-      for (const item of feed.items) {
-        if (count >= maxPerFeed) break;
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      const feedInfo = feeds[results.indexOf(result)];
+      console.warn(`Kon feed niet ophalen (${feedInfo?.name ?? 'onbekend'}):`, result.reason?.message);
+      continue;
+    }
 
-        const pubDate = item.pubDate ? new Date(item.pubDate) : new Date();
-        if (pubDate < cutoff) continue;
+    const { feedInfo, feed } = result.value;
+    let count = 0;
 
-        const cleanTitle = (item.title || '').trim();
-        if (!cleanTitle || seenTitles.has(cleanTitle.toLowerCase())) continue;
+    for (const item of feed.items) {
+      if (count >= maxPerFeed) break;
 
-        const snippet = (item.contentSnippet || '').slice(0, 200).replace(/\n/g, ' ');
-        seenTitles.add(cleanTitle.toLowerCase());
-        items.push({
-          id: idOffset + items.length + 1,
-          source: feedInfo.name,
-          title: cleanTitle,
-          snippet,
-          date: pubDate.toISOString().split('T')[0],
-          link: item.link,
-          isForwardLooking: FORWARD_LOOKING_REGEX.test(`${cleanTitle} ${snippet}`)
-        });
-        count++;
-      }
-    } catch (err) {
-      console.warn(`Kon feed niet ophalen (${feedInfo.name}):`, err.message);
+      const pubDate = item.pubDate ? new Date(item.pubDate) : new Date();
+      if (pubDate < cutoff) continue;
+
+      const cleanTitle = (item.title || '').trim();
+      if (!cleanTitle || seenTitles.has(cleanTitle.toLowerCase())) continue;
+
+      const snippet = (item.contentSnippet || '').slice(0, 200).replace(/\n/g, ' ');
+      seenTitles.add(cleanTitle.toLowerCase());
+      items.push({
+        id: idOffset + items.length + 1,
+        source: feedInfo.name,
+        title: cleanTitle,
+        snippet,
+        date: pubDate.toISOString().split('T')[0],
+        link: item.link,
+        isForwardLooking: FORWARD_LOOKING_REGEX.test(`${cleanTitle} ${snippet}`)
+      });
+      count++;
     }
   }
 
@@ -161,7 +168,13 @@ ${compactList}
 `;
 
   const response = await generateContentWithFallback(ai, prompt);
-  return JSON.parse(response.text);
+
+  try {
+    return JSON.parse(response.text);
+  } catch (err) {
+    console.error('Kon modelrespons niet als JSON parsen (generateOutlook):', response.text);
+    throw new Error('Ongeldige JSON-respons van het model bij het genereren van de vooruitblik.');
+  }
 }
 
 function escapeHtml(str) {
