@@ -1,0 +1,16 @@
+{
+  "name": "weekly-summary",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Haalt RSS-nieuws op, laat Gemini de belangrijkste thema's selecteren en samenvatten, en schrijft een Bloomberg Terminal-stijl HTML-pagina.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "rss-parser": "^3.13.0",
+    "@google/genai": "^0.3.1"
+  }
+}

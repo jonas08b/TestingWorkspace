@@ -1,0 +1,228 @@
+import 'dotenv/config';
+import Parser from 'rss-parser';
+import { GoogleGenAI } from '@google/genai';
+import fs from 'fs';
+
+const parser = new Parser();
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+
+// Pas deze lijst aan met jouw favoriete (gratis) RSS-feeds
+const FEEDS = [
+  { name: 'Reuters Business', url: 'https://feeds.reuters.com/reuters/businessNews' },
+  { name: 'CNBC World', url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362' },
+  { name: 'BBC Business', url: 'https://feeds.bbci.co.uk/news/business/rss.xml' },
+  { name: 'FT Markets', url: 'https://www.ft.com/markets?format=rss' }
+];
+
+// Stap 1: Haal artikelen van de laatste 7 dagen op & verwijder dubbels
+async function fetchRecentArticles() {
+  const sevenDaysAgo = new Date();
+  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+
+  const seenTitles = new Set();
+  const articles = [];
+
+  for (const feedInfo of FEEDS) {
+    try {
+      const feed = await parser.parseURL(feedInfo.url);
+      for (const item of feed.items) {
+        const pubDate = item.pubDate ? new Date(item.pubDate) : new Date();
+        if (pubDate < sevenDaysAgo) continue;
+
+        const cleanTitle = (item.title || '').trim();
+        if (!cleanTitle || seenTitles.has(cleanTitle.toLowerCase())) continue;
+
+        seenTitles.add(cleanTitle.toLowerCase());
+        articles.push({
+          id: articles.length + 1,
+          source: feedInfo.name,
+          title: cleanTitle,
+          snippet: (item.contentSnippet || '').slice(0, 200).replace(/\n/g, ' '),
+          date: pubDate.toISOString().split('T')[0],
+          link: item.link
+        });
+      }
+    } catch (err) {
+      console.warn(`Kon feed niet ophalen (${feedInfo.name}):`, err.message);
+    }
+  }
+
+  return articles;
+}
+
+// Stap 2: Stuur ALLEEN koppen + snippets (superweinig tokens!) om top 5 te kiezen
+async function selectTop5Topics(articles) {
+  const compactList = articles
+    .map(a => `[${a.id}] (${a.source}, ${a.date}) ${a.title} — ${a.snippet}`)
+    .join('\n');
+
+  const prompt = `
+Je bent een financiële hoofdredacteur. Hieronder staan nieuwsartikelen van de afgelopen 7 dagen.
+Groepeer dubbele verhalen en kies de 5 BELANGRIJKSTE macro-economische, geopolitieke of marktbeïnvloedende thema's van deze week.
+
+Geef UITSLUITEND geldig JSON terug in exact dit formaat:
+[
+  {
+    "topic": "Korte, krachtige kop (max 5 woorden)",
+    "articleIds": [1, 4, 12]
+  }
+]
+
+Artikelen:
+${compactList}
+`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-2.5-flash',
+    contents: prompt,
+    config: { responseMimeType: 'application/json' }
+  });
+
+  return JSON.parse(response.text);
+}
+
+// Stap 3: Schrijf de Bloomberg Terminal-stijl samenvatting voor de gekozen 5 thema's
+async function generateSummary(topics, allArticles) {
+  const selectedContext = topics.map((t, index) => {
+    const matched = t.articleIds
+      .map(id => allArticles.find(a => a.id === id))
+      .filter(Boolean);
+
+    const details = matched
+      .map(m => `- (${m.source}, ${m.date}) ${m.title}: ${m.snippet}`)
+      .join('\n');
+
+    return `### ${index + 1}. ${t.topic}\n${details}`;
+  }).join('\n\n');
+
+  const prompt = `
+Je bent een redacteur in de stijl van een Bloomberg Terminal ("5 Things That Happened This Week").
+Maak op basis van de geselecteerde verhalen hieronder een strak overzicht.
+
+Regels per thema:
+- Gebruik exact 3 korte, feitelijke bulletpoints.
+- Noem concrete cijfers, data of namen die in de bronnen staan (geen verzinsels).
+- Eindig elke bullet met de bron(nen) in een aparte array.
+
+Geef UITSLUITEND geldig JSON terug in dit formaat:
+[
+  {
+    "number": 1,
+    "title": "Hormuz: War, No Deal",
+    "bullets": [
+      { "text": "Korte feitelijke zin met cijfers.", "sources": ["Reuters Business"] }
+    ]
+  }
+]
+
+Bronnen:
+${selectedContext}
+`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-2.5-flash',
+    contents: prompt,
+    config: { responseMimeType: 'application/json' }
+  });
+
+  return JSON.parse(response.text);
+}
+
+// Stap 4: Exporteer als Bloomberg Terminal HTML
+function renderHtml(items) {
+  const sections = items.map(item => `
+    <div class="item">
+      <h2>${item.number}. ${item.title}</h2>
+      <ul>
+        ${item.bullets.map(b => `
+          <li>
+            ${b.text}
+            ${(b.sources || []).map(s => `<span class="badge">${s}</span>`).join(' ')}
+          </li>
+        `).join('')}
+      </ul>
+    </div>
+  `).join('');
+
+  return `<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <title>5 Things That Happened This Week</title>
+  <style>
+    body {
+      background: #000;
+      color: #e5e5e5;
+      font-family: "Courier New", Consolas, monospace;
+      padding: 24px;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    h1 {
+      color: #ff9900;
+      font-size: 18px;
+      border-bottom: 1px solid #444;
+      padding-bottom: 8px;
+      margin-bottom: 16px;
+    }
+    .item {
+      border-bottom: 1px solid #333;
+      padding: 12px 0;
+    }
+    h2 {
+      color: #fff;
+      font-size: 15px;
+      margin: 0 0 8px 0;
+    }
+    ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+    li {
+      margin-bottom: 6px;
+      line-height: 1.45;
+      font-size: 13.5px;
+    }
+    .badge {
+      display: inline-block;
+      background: #2b2b2b;
+      color: #aaa;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 2px;
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+  <h1>5 Things That Happened This Week</h1>
+  ${sections}
+</body>
+</html>`;
+}
+
+// Start
+async function main() {
+  console.log('1. Artikelen ophalen...');
+  const articles = await fetchRecentArticles();
+  console.log(`Gevonden: ${articles.length} unieke artikelen.`);
+
+  if (articles.length === 0) {
+    console.log('Geen artikelen gevonden.');
+    return;
+  }
+
+  console.log('2. Top 5 thema’s selecteren (alleen koppen)...');
+  const top5 = await selectTop5Topics(articles);
+
+  console.log('3. Bloomberg-stijl samenvatting genereren...');
+  const summary = await generateSummary(top5, articles);
+
+  console.log('4. HTML opslaan...');
+  const html = renderHtml(summary);
+  fs.writeFileSync('weekly_summary.html', html, 'utf-8');
+  console.log('Klaar! Open weekly_summary.html in je browser.');
+}
+
+main().catch(console.error);
