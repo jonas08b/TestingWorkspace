@@ -191,7 +191,8 @@ function renderHtml(items, itemsById, weekWindow) {
       <ul>
         ${(item.bullets || []).map(b => `
           <li>
-            ${escapeHtml(b.text)}${(b.sources || []).map(renderBadge).join(' ')}
+            ${escapeHtml(b.text)}
+            ${(b.sources || []).map(renderBadge).join(' ')}
           </li>
         `).join('')}
       </ul>
@@ -294,4 +295,10 @@ export default async function handler(req, res) {
     const itemsById = new Map(pool.map(a => [a.id, a]));
     const html = renderHtml(outlook, itemsById, weekWindow);
 
-    res.setHeader
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.status(200).send(html);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send(`Er ging iets mis: ${err.message}`);
+  }
+}
